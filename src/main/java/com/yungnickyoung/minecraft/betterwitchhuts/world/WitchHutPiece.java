@@ -1,0 +1,398 @@
+package com.yungnickyoung.minecraft.betterwitchhuts.world;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.entity.monster.EntityWitch;
+import net.minecraft.entity.passive.EntityOcelot;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Items;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityBrewingStand;
+import net.minecraft.tileentity.TileEntityFlowerPot;
+import net.minecraft.world.World;
+import net.minecraft.world.gen.structure.StructureBoundingBox;
+import net.minecraft.world.gen.structure.StructureComponent;
+
+import com.yungnickyoung.minecraft.betterwitchhuts.nbt.NbtReader;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.BlockMapper;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.Mapped;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.Reg;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.Rot;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.State;
+import com.yungnickyoung.minecraft.betterwitchhuts.template.Template;
+
+/**
+ * A witch hut or witch circle. Like 1.18, processors see each block in the template's own frame and the result is
+ * rotated when placed. The piece is lowered onto the surface the first time a chunk it covers is populated (1.18
+ * projects the start piece to the WORLD_SURFACE_WG heightmap, which counts water as surface).
+ */
+public class WitchHutPiece extends StructureComponent {
+
+    private String location;
+    private int px, py, pz;
+    private Rot rot = Rot.NONE;
+    /** Offset of the piece's floor from the first free block above the surface (hut 0, circle -2). */
+    private int groundOffset;
+    private boolean grounded;
+
+    public WitchHutPiece() {}
+
+    public WitchHutPiece(String location, int px, int py, int pz, Rot rot, int groundOffset) {
+        super(0);
+        this.location = location;
+        this.px = px;
+        this.py = py;
+        this.pz = pz;
+        this.rot = rot;
+        this.groundOffset = groundOffset;
+        this.boundingBox = Template.get(location).boundingBox(px, py, pz, rot).toMc();
+        this.coordBaseMode = 0;
+    }
+
+    @Override
+    protected void func_143012_a(NBTTagCompound tag) {
+        tag.setString("Tpl", location);
+        tag.setIntArray("Pos", new int[] { px, py, pz });
+        tag.setByte("Rot", (byte) rot.ordinal());
+        tag.setInteger("Ground", groundOffset);
+        tag.setBoolean("Grounded", grounded);
+    }
+
+    @Override
+    protected void func_143011_b(NBTTagCompound tag) {
+        location = tag.getString("Tpl");
+        int[] p = tag.getIntArray("Pos");
+        px = p.length > 0 ? p[0] : 0;
+        py = p.length > 1 ? p[1] : 0;
+        pz = p.length > 2 ? p[2] : 0;
+        rot = Rot.values()[tag.getByte("Rot") & 3];
+        groundOffset = tag.getInteger("Ground");
+        grounded = tag.getBoolean("Grounded");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Surface projection
+    // ------------------------------------------------------------------------------------------------------------
+
+    /** First free y above solid ground or liquid (leaves and logs are ignored, unlike 1.18's heightmap). */
+    private static int surface(World world, int x, int z) {
+        for (int y = Math.min(255, world.getActualHeight() - 1); y > 0; y--) {
+            Block b = world.getBlock(x, y, z);
+            Material m = b.getMaterial();
+            if (m == Material.air || m == Material.leaves || m == Material.wood || m == Material.plants
+                || m == Material.vine || m == Material.snow || b.isFoliage(world, x, y, z)) {
+                continue;
+            }
+            if (m.blocksMovement() || m.isLiquid()) return y + 1;
+        }
+        return 64;
+    }
+
+    private void ground(World world, StructureBoundingBox box) {
+        if (grounded) return;
+        int cx = (boundingBox.minX + boundingBox.maxX) / 2, cz = (boundingBox.minZ + boundingBox.maxZ) / 2;
+        int free;
+        if (cx >= box.minX && cx <= box.maxX && cz >= box.minZ && cz <= box.maxZ) {
+            free = surface(world, cx, cz);
+        } else {
+            int sum = 0, n = 0;
+            for (int x = Math.max(boundingBox.minX, box.minX); x <= Math.min(boundingBox.maxX, box.maxX); x++) {
+                for (int z = Math.max(boundingBox.minZ, box.minZ); z <= Math.min(boundingBox.maxZ, box.maxZ); z++) {
+                    sum += surface(world, x, z);
+                    n++;
+                }
+            }
+            if (n == 0) return;
+            free = sum / n;
+        }
+        int dy = free + groundOffset - boundingBox.minY;
+        boundingBox.offset(0, dy, 0);
+        py += dy;
+        grounded = true;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Placement
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static final class Pending {
+
+        final int x, y, z;
+        final State state; // template frame
+        final Map<String, Object> nbt;
+
+        Pending(int x, int y, int z, State state, Map<String, Object> nbt) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.state = state;
+            this.nbt = nbt;
+        }
+    }
+
+    @Override
+    public boolean addComponentParts(World world, Random rand, StructureBoundingBox box) {
+        ground(world, box);
+        Template t = Template.get(location);
+        if (t.isEmpty()) return true;
+
+        List<Pending> out = new ArrayList<>();
+        List<int[]> mobs = new ArrayList<>(); // x, y, z, 0 = witch / 1 = cat
+        for (Template.BlockInfo b : t.blocks) {
+            int[] p = rot.apply(b.x, b.y, b.z);
+            int x = p[0] + px, y = p[1] + py, z = p[2] + pz;
+            if (!box.isVecInside(x, y, z)) continue;
+
+            State state = b.state;
+            Map<String, Object> nbt = b.nbt == null ? null : new HashMap<>(b.nbt);
+
+            if (state.is("minecraft:jigsaw")) {
+                String pool = nbt == null ? "" : NbtReader.s(nbt.get("pool"));
+                String target = nbt == null ? "" : NbtReader.s(nbt.get("target"));
+                if (pool.equals("betterwitchhuts:mobs")) {
+                    // the mobs pool attaches a 1-block piece holding a witch or a black cat on top of this jigsaw
+                    mobs.add(new int[] { x, y + 1, z, target.endsWith("cat") ? 1 : 0 });
+                }
+                String fs = nbt == null ? "" : NbtReader.s(nbt.get("final_state"));
+                state = State.parse(fs.isEmpty() ? "minecraft:air" : fs);
+                nbt = null;
+            }
+            if (state.is("minecraft:structure_void")) continue;
+
+            state = process(world, box, state, x, y, z);
+            if (state == null || state.is("minecraft:structure_void")) continue;
+            out.add(new Pending(x, y, z, state, nbt));
+        }
+
+        for (Pending pd : out) {
+            Mapped m = BlockMapper.map(pd.state.rotate(rot));
+            if (m == null) continue;
+            world.setBlock(pd.x, pd.y, pd.z, m.block, m.meta, 2);
+            if (m.block.hasTileEntity(m.meta)) placeTileEntity(world, rand, pd.x, pd.y, pd.z, pd.state, pd.nbt);
+        }
+
+        for (int[] mob : mobs) spawnMob(world, mob[0], mob[1], mob[2], mob[3] == 1);
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Processors (betterwitchhuts:main)
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static final State OAK_LOG_Y = State.parse("minecraft:oak_log[axis=y]");
+    private static final State OAK_FENCE = State.parse("minecraft:oak_fence");
+
+    /** Weighted states, picked like YUNG's API BlockStateRandomizer. */
+    private static final class Randomizer {
+
+        final State def;
+        final State[] states;
+        final float[] chances;
+
+        Randomizer(String def, Object... entries) {
+            this.def = State.parse(def);
+            int n = entries.length / 2;
+            states = new State[n];
+            chances = new float[n];
+            for (int i = 0; i < n; i++) {
+                states[i] = State.parse((String) entries[2 * i]);
+                chances[i] = (Float) entries[2 * i + 1];
+            }
+        }
+
+        State get(Random random) {
+            float target = random.nextFloat();
+            float bottom = 0;
+            for (int i = 0; i < states.length; i++) {
+                if (bottom <= target && target < bottom + chances[i]) return states[i];
+                bottom += chances[i];
+            }
+            return def;
+        }
+
+        /** Same block choice, keeping the properties (stairs facing etc.) of the original state. */
+        State get(Random random, State original) {
+            State s = get(random);
+            for (Map.Entry<String, String> e : original.props.entrySet()) s = s.with(e.getKey(), e.getValue());
+            return s;
+        }
+    }
+
+    private static final Randomizer BRICKS = new Randomizer("minecraft:stone_bricks",
+        "minecraft:mossy_stone_bricks", 0.6F, "minecraft:cracked_stone_bricks", 0.1F);
+    private static final Randomizer STONE = new Randomizer("minecraft:cobblestone",
+        "minecraft:mossy_cobblestone", 0.6F, "minecraft:coarse_dirt", 0.1F);
+    private static final Randomizer STAIRS = new Randomizer("minecraft:stone_brick_stairs",
+        "minecraft:mossy_stone_brick_stairs", 0.6F);
+    private static final Randomizer POTS = new Randomizer("minecraft:potted_red_mushroom",
+        "minecraft:potted_brown_mushroom", 0.2F, "minecraft:potted_cornflower", 0.1F, "minecraft:potted_cactus", 0.1F,
+        "minecraft:potted_dead_bush", 0.1F, "minecraft:potted_fern", 0.1F, "minecraft:potted_azalea_bush", 0.1F);
+
+    private State process(World world, StructureBoundingBox box, State state, int x, int y, int z) {
+        String n = state.name;
+        // leg_processor
+        if (n.equals("minecraft:brown_stained_glass")) {
+            state = OAK_LOG_Y;
+            column(world, box, x, y - 1, z, OAK_LOG_Y, null);
+            n = state.name;
+        }
+        // fence_leg_processor
+        if (n.equals("minecraft:crimson_fence")) {
+            state = OAK_FENCE;
+            column(world, box, x, y - 1, z, OAK_FENCE, null);
+            n = state.name;
+        }
+        // witch_circle_processor
+        Random random = posRandom(x, y, z);
+        if (n.equals("minecraft:stone_bricks")) {
+            state = BRICKS.get(random);
+        } else if (n.equals("minecraft:mossy_cobblestone")) {
+            state = STONE.get(random);
+        } else if (n.equals("minecraft:stone_brick_stairs")) {
+            state = STAIRS.get(random, state);
+        } else if (n.equals("minecraft:gray_stained_glass")) {
+            state = BRICKS.get(random);
+            column(world, box, x, y - 1, z, null, random);
+        }
+        // potted_mushroom_processor (brewing_stand_processor works on the tile entity, see below)
+        if (state.name.equals("minecraft:potted_red_mushroom")) state = POTS.get(posRandom(x, y, z));
+        return state;
+    }
+
+    /** Fills air and liquid below a leg, down to the ground. state == null: random circle bricks. */
+    private static void column(World world, StructureBoundingBox box, int x, int y, int z, State state, Random random) {
+        while (y > 0 && y < 256 && box.isVecInside(x, y, z) && airOrLiquid(world, x, y, z)) {
+            Mapped m = BlockMapper.map(state != null ? state : BRICKS.get(random));
+            if (m != null) world.setBlock(x, y, z, m.block, m.meta, 2);
+            y--;
+        }
+    }
+
+    private static boolean airOrLiquid(World world, int x, int y, int z) {
+        Material m = world.getBlock(x, y, z).getMaterial();
+        return m == Material.air || m.isLiquid();
+    }
+
+    static long positionSeed(int x, int y, int z) {
+        long i = (long) (x * 3129871) ^ (long) z * 116129781L ^ (long) y;
+        i = i * i * 42317861L + i * 11L;
+        return i >> 16;
+    }
+
+    static Random posRandom(int x, int y, int z) {
+        return new Random(positionSeed(x, y, z));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Tile entities
+    // ------------------------------------------------------------------------------------------------------------
+
+    private void placeTileEntity(World world, Random rand, int x, int y, int z, State state, Map<String, Object> nbt) {
+        TileEntity te = world.getTileEntity(x, y, z);
+        if (te == null) return;
+        if (te instanceof TileEntityBrewingStand) {
+            fillBrewingStand((TileEntityBrewingStand) te, posRandom(x, y, z));
+        } else if (te instanceof TileEntityFlowerPot) {
+            ItemStack plant = potPlant(state.name);
+            if (plant != null) {
+                NBTTagCompound tag = new NBTTagCompound();
+                te.writeToNBT(tag);
+                tag.setInteger("Item", Item.getIdFromItem(plant.getItem()));
+                tag.setInteger("Data", plant.getItemDamage());
+                te.readFromNBT(tag);
+                te.markDirty();
+            }
+        } else if (nbt != null && nbt.containsKey("LootTable") && te instanceof IInventory) {
+            Loot.fill((IInventory) te, NbtReader.s(nbt.get("LootTable")), rand);
+        }
+    }
+
+    /** BrewingStandProcessor: an ingredient and the potion it brews, hinting at the recipe. */
+    private static void fillBrewingStand(TileEntityBrewingStand stand, Random random) {
+        Item input;
+        int inputMeta = 0, potion;
+        switch (random.nextInt(5)) {
+            case 0:
+                input = Items.speckled_melon;
+                potion = 8197; // healing
+                break;
+            case 1:
+                input = Items.sugar;
+                potion = 8194; // swiftness
+                break;
+            case 2:
+                input = Items.fish;
+                inputMeta = 3; // pufferfish
+                potion = 8205; // water breathing
+                break;
+            case 3:
+                input = Items.golden_carrot;
+                potion = 8198; // night vision
+                break;
+            default:
+                // slow falling (phantom membrane) doesn't exist in 1.7.10: fire resistance instead
+                input = Items.magma_cream;
+                potion = 8195;
+                break;
+        }
+        stand.setInventorySlotContents(3, new ItemStack(input, random.nextInt(4) + 2, inputMeta));
+        stand.setInventorySlotContents(1, new ItemStack(Items.potionitem, 1, potion));
+        if (random.nextFloat() < .5f) stand.setInventorySlotContents(0, new ItemStack(Items.potionitem, 1, potion));
+        if (random.nextFloat() < .5f) stand.setInventorySlotContents(2, new ItemStack(Items.potionitem, 1, potion));
+    }
+
+    private static ItemStack potPlant(String n) {
+        switch (n) {
+            case "minecraft:potted_cornflower": {
+                Block b = Reg.block("etfuturum:cornflower");
+                return b != null ? new ItemStack(b) : new ItemStack(Blocks.red_flower, 1, 1);
+            }
+            case "minecraft:potted_azalea_bush": {
+                Block b = Reg.block("etfuturum:azalea");
+                return b != null ? new ItemStack(b) : new ItemStack(Blocks.tallgrass, 1, 2);
+            }
+            case "minecraft:potted_dead_bush":
+                return new ItemStack(Blocks.deadbush);
+            case "minecraft:potted_brown_mushroom":
+                return new ItemStack(Blocks.brown_mushroom);
+            case "minecraft:potted_red_mushroom":
+                return new ItemStack(Blocks.red_mushroom);
+            case "minecraft:potted_cactus":
+                return new ItemStack(Blocks.cactus);
+            case "minecraft:potted_fern":
+                return new ItemStack(Blocks.tallgrass, 1, 2);
+            default:
+                return null;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Mobs (betterwitchhuts:witch / betterwitchhuts:cat templates)
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static void spawnMob(World world, int x, int y, int z, boolean cat) {
+        if (cat) {
+            EntityOcelot ocelot = new EntityOcelot(world);
+            ocelot.setLocationAndAngles(x + 0.5, y, z + 0.5, world.rand.nextFloat() * 360F, 0);
+            ocelot.setTameSkin(1); // black cat (CatType 10 in 1.18)
+            ocelot.func_110163_bv();
+            world.spawnEntityInWorld(ocelot);
+        } else {
+            EntityWitch witch = new EntityWitch(world);
+            witch.setLocationAndAngles(x + 0.5, y, z + 0.5, world.rand.nextFloat() * 360F, 0);
+            witch.onSpawnWithEgg(null);
+            witch.func_110163_bv();
+            world.spawnEntityInWorld(witch);
+        }
+    }
+}

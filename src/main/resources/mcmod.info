@@ -1,0 +1,21 @@
+{
+	"modListVersion": 2,
+	"modList": [{
+		"modid": "${modId}",
+		"name": "${modName}",
+		"description": "Overhauled witch huts and witch circles for swamps. Unofficial 1.7.10 backport of YUNG's Better Witch Huts by YUNGNICKYOUNG.",
+		"version": "${modVersion}",
+		"mcversion": "${minecraftVersion}",
+		"url": "https://github.com/YUNG-GANG/YUNGs-Better-Witch-Huts",
+		"updateUrl": "",
+		"authorList": ["YUNGNICKYOUNG (original)", "1.7.10 backport"],
+		"credits": "Original mod by YUNGNICKYOUNG, LGPL-3.0. Builds by YUNGNICKYOUNG and contributors.",
+		"logoFile": "",
+		"screenshots": [],
+		"parent": "",
+		"requiredMods": [],
+		"dependencies": [],
+		"dependants": [],
+		"useDependencyInformation": false
+	}]
+}
