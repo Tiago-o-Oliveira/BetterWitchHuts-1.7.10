@@ -56,6 +56,8 @@ public class BetterWitchHuts {
         Gens g = GENS.get(world);
         if (g == null) {
             g = new Gens();
+            g.huts.setWorld(world);
+            g.circles.setWorld(world);
             GENS.put(world, g);
         }
         return g;

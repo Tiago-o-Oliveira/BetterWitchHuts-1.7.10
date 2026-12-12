@@ -31,6 +31,11 @@ public class MapGenWitchStructure extends MapGenStructure {
         this.salt = circles ? 19797254 : 79297177;
     }
 
+    /** The world must be known before spawn checks, which can come before any chunk is generated this session. */
+    public void setWorld(World world) {
+        this.worldObj = world;
+    }
+
     @Override
     public String func_143025_a() {
         return circles ? "BWHCircle" : "BWHHut";
