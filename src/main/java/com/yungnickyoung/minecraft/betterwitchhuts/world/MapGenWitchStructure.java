@@ -8,6 +8,7 @@ import net.minecraft.world.gen.structure.MapGenStructure;
 import net.minecraft.world.gen.structure.StructureStart;
 import net.minecraftforge.common.BiomeDictionary;
 
+import com.yungnickyoung.minecraft.betterwitchhuts.BWHConfig;
 import com.yungnickyoung.minecraft.betterwitchhuts.template.Rot;
 import com.yungnickyoung.minecraft.betterwitchhuts.template.Template;
 
@@ -53,11 +54,22 @@ public class MapGenWitchStructure extends MapGenStructure {
         return biome != null && BiomeDictionary.isBiomeOfType(biome, BiomeDictionary.Type.SWAMP);
     }
 
+    /** Biome dictionary types and name lists from the config. */
+    public static boolean isAllowed(BiomeGenBase biome) {
+        if (biome == null) return false;
+        if (BWHConfig.excludedBiomes.contains(biome.biomeName)) return false;
+        if (BWHConfig.extraBiomes.contains(biome.biomeName)) return true;
+        for (BiomeDictionary.Type type : BiomeDictionary.getTypesForBiome(biome)) {
+            if (BWHConfig.biomeTypes.contains(type.name())) return true;
+        }
+        return false;
+    }
+
     @Override
     protected boolean canSpawnStructureAtCoords(int cx, int cz) {
         int[] p = startChunk(worldObj.getSeed(), spacing, separation, salt, cx, cz);
         if (p[0] != cx || p[1] != cz) return false;
-        return isSwamp(worldObj.getWorldChunkManager().getBiomeGenAt((cx << 4) + 8, (cz << 4) + 8));
+        return isAllowed(worldObj.getWorldChunkManager().getBiomeGenAt((cx << 4) + 8, (cz << 4) + 8));
     }
 
     @Override
@@ -77,7 +89,12 @@ public class MapGenWitchStructure extends MapGenStructure {
             Rot rot = Rot.random(rand);
             Template t = Template.get(tpl);
             // the template's origin goes on the chunk's middle block; the height is fixed when it's placed
-            components.add(new WitchHutPiece(tpl, (cx << 4) + 8, 64, (cz << 4) + 8, rot, circles ? -2 : 0));
+            boolean ruined = rand.nextDouble() < (circles ? BWHConfig.ruinedCircleChance : BWHConfig.ruinedHutChance);
+            int variant = circles && BWHConfig.witcheryCircles && rand.nextDouble() < BWHConfig.ritualCircleChance
+                ? WitchHutPiece.RITUAL
+                : WitchHutPiece.BREWING;
+            components.add(new WitchHutPiece(tpl, (cx << 4) + 8, 64, (cz << 4) + 8, rot, circles ? -2 : 0, ruined,
+                circles ? variant : WitchHutPiece.HUT));
             if (t.isEmpty()) components.clear();
             updateBoundingBox();
         }
