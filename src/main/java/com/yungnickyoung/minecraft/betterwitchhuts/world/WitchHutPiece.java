@@ -23,6 +23,7 @@ import net.minecraft.world.World;
 import net.minecraft.world.gen.structure.StructureBoundingBox;
 import net.minecraft.world.gen.structure.StructureComponent;
 
+import com.yungnickyoung.minecraft.betterwitchhuts.BWHConfig;
 import com.yungnickyoung.minecraft.betterwitchhuts.nbt.NbtReader;
 import com.yungnickyoung.minecraft.betterwitchhuts.template.BlockMapper;
 import com.yungnickyoung.minecraft.betterwitchhuts.template.Mapped;
@@ -45,9 +46,17 @@ public class WitchHutPiece extends StructureComponent {
     private int groundOffset;
     private boolean grounded;
 
+    public static final int HUT = 0, BREWING = 1, RITUAL = 2;
+    /** Abandoned: broken roof and windows, cobwebs, no witch, poorer loot; worn chalk and cold kettle on circles. */
+    private boolean ruined;
+    /** HUT, or the kind of circle (BREWING: kettle over fire; RITUAL: chalk circle around a heart glyph). */
+    private int variant;
+    /** Blocks around the template that plants and flowers may be placed on. */
+    private int margin;
+
     public WitchHutPiece() {}
 
-    public WitchHutPiece(String location, int px, int py, int pz, Rot rot, int groundOffset) {
+    public WitchHutPiece(String location, int px, int py, int pz, Rot rot, int groundOffset, boolean ruined, int variant) {
         super(0);
         this.location = location;
         this.px = px;
@@ -55,8 +64,19 @@ public class WitchHutPiece extends StructureComponent {
         this.pz = pz;
         this.rot = rot;
         this.groundOffset = groundOffset;
+        this.ruined = ruined;
+        this.variant = variant;
+        this.margin = variant == HUT ? 3 : 4;
         this.boundingBox = Template.get(location).boundingBox(px, py, pz, rot).toMc();
+        this.boundingBox.minX -= margin;
+        this.boundingBox.minZ -= margin;
+        this.boundingBox.maxX += margin;
+        this.boundingBox.maxZ += margin;
         this.coordBaseMode = 0;
+    }
+
+    private boolean isCircle() {
+        return variant != HUT;
     }
 
     @Override
@@ -66,6 +86,9 @@ public class WitchHutPiece extends StructureComponent {
         tag.setByte("Rot", (byte) rot.ordinal());
         tag.setInteger("Ground", groundOffset);
         tag.setBoolean("Grounded", grounded);
+        tag.setBoolean("Ruined", ruined);
+        tag.setByte("Variant", (byte) variant);
+        tag.setByte("Margin", (byte) margin);
     }
 
     @Override
@@ -78,6 +101,11 @@ public class WitchHutPiece extends StructureComponent {
         rot = Rot.values()[tag.getByte("Rot") & 3];
         groundOffset = tag.getInteger("Ground");
         grounded = tag.getBoolean("Grounded");
+        ruined = tag.getBoolean("Ruined");
+        variant = tag.getByte("Variant");
+        margin = tag.getByte("Margin");
+        // pieces saved before 0.2.0 have no variant; the circle template is the only circle
+        if (variant == HUT && location.endsWith("witch_circle")) variant = BREWING;
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -85,7 +113,7 @@ public class WitchHutPiece extends StructureComponent {
     // ------------------------------------------------------------------------------------------------------------
 
     /** First free y above solid ground or liquid (leaves and logs are ignored, unlike 1.18's heightmap). */
-    private static int surface(World world, int x, int z) {
+    static int surface(World world, int x, int z) {
         for (int y = Math.min(255, world.getActualHeight() - 1); y > 0; y--) {
             Block b = world.getBlock(x, y, z);
             Material m = b.getMaterial();
@@ -101,13 +129,14 @@ public class WitchHutPiece extends StructureComponent {
     private void ground(World world, StructureBoundingBox box) {
         if (grounded) return;
         int cx = (boundingBox.minX + boundingBox.maxX) / 2, cz = (boundingBox.minZ + boundingBox.maxZ) / 2;
+        int m = margin;
         int free;
         if (cx >= box.minX && cx <= box.maxX && cz >= box.minZ && cz <= box.maxZ) {
             free = surface(world, cx, cz);
         } else {
             int sum = 0, n = 0;
-            for (int x = Math.max(boundingBox.minX, box.minX); x <= Math.min(boundingBox.maxX, box.maxX); x++) {
-                for (int z = Math.max(boundingBox.minZ, box.minZ); z <= Math.min(boundingBox.maxZ, box.maxZ); z++) {
+            for (int x = Math.max(boundingBox.minX + m, box.minX); x <= Math.min(boundingBox.maxX - m, box.maxX); x++) {
+                for (int z = Math.max(boundingBox.minZ + m, box.minZ); z <= Math.min(boundingBox.maxZ - m, box.maxZ); z++) {
                     sum += surface(world, x, z);
                     n++;
                 }
@@ -128,13 +157,15 @@ public class WitchHutPiece extends StructureComponent {
     private static final class Pending {
 
         final int x, y, z;
-        final State state; // template frame
+        final Template.BlockInfo info; // template position and original state
+        final State state; // template frame, after processors
         final Map<String, Object> nbt;
 
-        Pending(int x, int y, int z, State state, Map<String, Object> nbt) {
+        Pending(int x, int y, int z, Template.BlockInfo info, State state, Map<String, Object> nbt) {
             this.x = x;
             this.y = y;
             this.z = z;
+            this.info = info;
             this.state = state;
             this.nbt = nbt;
         }
@@ -143,6 +174,8 @@ public class WitchHutPiece extends StructureComponent {
     @Override
     public boolean addComponentParts(World world, Random rand, StructureBoundingBox box) {
         ground(world, box);
+        // a chunk that only holds the margin can come first; the piece needs its height before anything is placed
+        if (!grounded) return true;
         Template t = Template.get(location);
         if (t.isEmpty()) return true;
 
@@ -171,18 +204,111 @@ public class WitchHutPiece extends StructureComponent {
 
             state = process(world, box, state, x, y, z);
             if (state == null || state.is("minecraft:structure_void")) continue;
-            out.add(new Pending(x, y, z, state, nbt));
+            out.add(new Pending(x, y, z, b, state, nbt));
         }
 
+        Layout layout = Layout.of(t);
+        List<int[]> logs = new ArrayList<>();
+        List<Object[]> late = new ArrayList<>();
         for (Pending pd : out) {
-            Mapped m = BlockMapper.map(pd.state.rotate(rot));
+            Template.BlockInfo b = pd.info;
+            Random random = posRandom(pd.x, pd.y + 512, pd.z);
+            State state = pd.state;
+            if (ruined && Ruins.remove(isCircle(), b, layout, random)) state = States.AIR;
+            if (ruined && !isCircle() && state.is("minecraft:air") && b.y > layout.floorY && random.nextFloat() < 0.05F) {
+                state = States.simple("minecraft:cobweb");
+            }
+            if (ruined && state.name.startsWith("minecraft:potted_")) state = States.simple("minecraft:potted_dead_bush");
+
+            Mapped m = witchery(b, layout, state, random);
+            if (m != null) {
+                // fire, chalk and candelabras check the block below: place them once everything else is down
+                late.add(new Object[] { pd, m });
+                continue;
+            }
+            m = BlockMapper.map(state.rotate(rot));
             if (m == null) continue;
             world.setBlock(pd.x, pd.y, pd.z, m.block, m.meta, 2);
-            if (m.block.hasTileEntity(m.meta)) placeTileEntity(world, rand, pd.x, pd.y, pd.z, pd.state, pd.nbt);
+            if (m.block.hasTileEntity(m.meta)) placeTileEntity(world, rand, pd.x, pd.y, pd.z, state, pd.nbt);
+            if (!isCircle() && (state.is("minecraft:oak_log") || state.is("minecraft:oak_planks"))) {
+                logs.add(new int[] { pd.x, pd.y, pd.z });
+            }
         }
 
-        for (int[] mob : mobs) spawnMob(world, mob[0], mob[1], mob[2], mob[3] == 1);
+        for (Object[] l : late) {
+            Pending pd = (Pending) l[0];
+            Mapped m = (Mapped) l[1];
+            world.setBlock(pd.x, pd.y, pd.z, m.block, m.meta, 2);
+        }
+
+        if (!isCircle() && BWHConfig.spanishMoss && !ruined) Decorations.spanishMoss(world, box, logs);
+        Decorations.surroundings(world, box, boundingBox, margin, isCircle(), ruined);
+
+        for (int[] mob : mobs) {
+            if (ruined) continue;
+            boolean cat = mob[3] == 1;
+            if (cat && BWHConfig.witcheryFamiliars && posRandom(mob[0], mob[1], mob[2]).nextInt(3) == 0) {
+                Witchery.spawn(world, "owl", mob[0] + 0.5, mob[1], mob[2] + 0.5);
+            } else {
+                spawnMob(world, mob[0], mob[1], mob[2], cat);
+            }
+        }
+        if (isCircle() && BWHConfig.witcheryFamiliars) {
+            int[] c = rot.apply(layout.centerX, layout.floorY + 1, layout.centerZ);
+            int x = c[0] + px, y = c[1] + py, z = c[2] + pz;
+            if (box.isVecInside(x, y, z)) {
+                Random r = posRandom(x, y, z);
+                for (int i = 0, n = 1 + r.nextInt(2); i < n; i++) {
+                    Witchery.spawn(world, "toad", x + 0.5 + r.nextInt(5) - 2, y, z + 0.5 + r.nextInt(5) - 2);
+                }
+            }
+        }
         return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Witchery
+    // ------------------------------------------------------------------------------------------------------------
+
+    /** The Witchery block for a template block, or null to use the normal mapping. */
+    private Mapped witchery(Template.BlockInfo b, Layout layout, State state, Random random) {
+        String n = state.name;
+        boolean center = b.x == layout.centerX && b.z == layout.centerZ;
+        if (isCircle()) {
+            if (center && b.y == layout.floorY - 1 && variant == BREWING && BWHConfig.witcheryKettles) {
+                return new Mapped(Blocks.netherrack, 0); // under the fire: it never goes out
+            }
+            if (center && b.y == layout.floorY) { // the campfire
+                if (variant == RITUAL) return BlockMapper.map(States.simple("minecraft:mossy_cobblestone"));
+                if (BWHConfig.witcheryKettles && !ruined) return new Mapped(Blocks.fire, 0);
+                return null;
+            }
+            if (center && b.y == layout.floorY + 1) { // the cauldron
+                if (variant == RITUAL) return orAir(Witchery.heartGlyph());
+                if (BWHConfig.witcheryKettles) return Witchery.kettle(random);
+                return null;
+            }
+            if (variant == RITUAL && b.y == layout.floorY + 1 && n.equals("minecraft:air")
+                && Layout.isSmallCircle(b.x - layout.centerX, b.z - layout.centerZ)) {
+                if (ruined && random.nextInt(2) == 0) return null; // worn away
+                return orAir(Witchery.ritualGlyph(random));
+            }
+            if (BWHConfig.witcheryCandelabras && !ruined && n.equals("minecraft:air") && layout.onPillar(b)) {
+                if (variant == RITUAL || random.nextInt(2) == 0) return Witchery.candelabra();
+            }
+            return null;
+        }
+        if (BWHConfig.witcheryKettles && (n.equals("minecraft:cauldron") || n.equals("minecraft:water_cauldron"))) {
+            return Witchery.kettle(random);
+        }
+        if (BWHConfig.witcheryCandelabras && n.equals("minecraft:redstone_wire")) {
+            return Witchery.candelabra();
+        }
+        return null;
+    }
+
+    private static Mapped orAir(Mapped m) {
+        return m != null ? m : new Mapped(Blocks.air, 0);
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -301,9 +427,10 @@ public class WitchHutPiece extends StructureComponent {
         TileEntity te = world.getTileEntity(x, y, z);
         if (te == null) return;
         if (te instanceof TileEntityBrewingStand) {
-            fillBrewingStand((TileEntityBrewingStand) te, posRandom(x, y, z));
+            if (!ruined) fillBrewingStand((TileEntityBrewingStand) te, posRandom(x, y, z));
         } else if (te instanceof TileEntityFlowerPot) {
-            ItemStack plant = potPlant(state.name);
+            ItemStack plant = Decorations.botaniaPot(posRandom(x, y + 3, z));
+            if (plant == null || ruined) plant = potPlant(state.name);
             if (plant != null) {
                 NBTTagCompound tag = new NBTTagCompound();
                 te.writeToNBT(tag);
@@ -313,7 +440,7 @@ public class WitchHutPiece extends StructureComponent {
                 te.markDirty();
             }
         } else if (nbt != null && nbt.containsKey("LootTable") && te instanceof IInventory) {
-            Loot.fill((IInventory) te, NbtReader.s(nbt.get("LootTable")), rand);
+            Loot.fill((IInventory) te, ruined, rand);
         }
     }
 

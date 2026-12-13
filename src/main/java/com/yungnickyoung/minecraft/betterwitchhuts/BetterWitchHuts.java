@@ -35,7 +35,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
  * circles in swamps, with the original templates and processors.
  */
 @Mod(modid = BetterWitchHuts.MOD_ID, name = "YUNG's Better Witch Huts", version = Tags.VERSION,
-    acceptedMinecraftVersions = "[1.7.10]", acceptableRemoteVersions = "*", dependencies = "after:etfuturum")
+    acceptedMinecraftVersions = "[1.7.10]", acceptableRemoteVersions = "*", dependencies = "required-after:witchery;after:etfuturum;after:Thaumcraft;after:Botania")
 public class BetterWitchHuts {
 
     public static final String MOD_ID = "betterwitchhuts";

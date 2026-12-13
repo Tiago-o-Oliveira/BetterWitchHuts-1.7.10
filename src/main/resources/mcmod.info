@@ -3,7 +3,7 @@
 	"modList": [{
 		"modid": "${modId}",
 		"name": "${modName}",
-		"description": "Overhauled witch huts and witch circles for swamps. Unofficial 1.7.10 backport of YUNG's Better Witch Huts by YUNGNICKYOUNG.",
+		"description": "Overhauled witch huts and witch circles for swamps, woven into Witchery: kettles, working chalk circles, wild Witchery plants and abandoned ruins. Unofficial 1.7.10 backport of YUNG's Better Witch Huts by YUNGNICKYOUNG.",
 		"version": "${modVersion}",
 		"mcversion": "${minecraftVersion}",
 		"url": "https://github.com/YUNG-GANG/YUNGs-Better-Witch-Huts",
@@ -13,7 +13,7 @@
 		"logoFile": "",
 		"screenshots": [],
 		"parent": "",
-		"requiredMods": [],
+		"requiredMods": ["witchery"],
 		"dependencies": [],
 		"dependants": [],
 		"useDependencyInformation": false
